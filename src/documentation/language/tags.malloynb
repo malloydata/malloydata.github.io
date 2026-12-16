@@ -107,10 +107,10 @@ App routes use the bracketed form: `#(myApp) ...`. The route name is whatever th
 `#! nowarn=<name>` on an object silences that warning for the object and everything inside it. The name is the warning's code with `_` for `-`, such as `join_query_cost`; a list, `#! nowarn=[a, b]`, names several.
 
 ```malloy
-source: carriers_checked is carriers extend {
+source: users_checked is users extend {
   #! nowarn=join_query_cost
-  dimension: flies_long is exists flights -> {
-    where: distance > 2500
+  dimension: bought_jeans is exists order_items -> {
+    where: inventory_items.product_category = 'Jeans'
   }
 }
 ```
