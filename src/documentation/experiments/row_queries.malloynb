@@ -3,7 +3,7 @@
 
 A row query, `rows -> { ... }`, runs a Malloy query on the rows that belong to the current row: the elements of an array in the row, or the rows a `join_many` matches for it. Its result is a value of that row, so it is used like any other dimension: grouped by, filtered on, or aggregated. The row is never fanned out to the rows it queries.
 
-`exists` tests a `join_many`: whether any of the rows it matches for the current row pass a `where:` and a `having:`.
+`exists` tests those rows: whether any of them pass a `where:` and a `having:`.
 
 ```malloy
 // The elements of an array in each session
@@ -47,14 +47,24 @@ A row with no rows to query gets the query's value over no rows: 0 for a count o
 ## `exists`
 
 ```
-exists join_many -> { where: ...; having: ... }
-not exists join_many -> { where: ... }
+exists rows -> { where: ...; having: ... }
+not exists rows -> { where: ... }
 ```
 
+- `rows` is an array of the row or a `join_many` of the source, as for a row query.
 - The query after `exists` takes only `where:` and `having:`. A `where:` tests each row; a `having:` tests the aggregates of the rows that belong to the current row.
-- A row with no matching rows is false, so `not exists` keeps it.
+- A row with no rows to test is false, so `not exists` keeps it.
+- On an array, `exists` with only `where:` works wherever a row query on an array computes one value. With a `having:`, it works where a row query on an array can have one: not on Trino, Presto, Databricks or Snowflake.
 
 ```malloy
+// Sessions with a purchase
+run: ga_sessions -> {
+  where: exists hits -> {
+    where: eCommerceAction.action_type = '6'
+  }
+  aggregate: session_count
+}
+
 // Users who returned more than half of what they bought
 run: users -> {
   where: exists order_items -> {
@@ -299,6 +309,9 @@ Each of these is reported when the model is translated, or when the query is com
 | A condition on an inner array, on the same four | ``The trino dialect cannot query this array: it reads `product.productQuantity`, from an array inside the elements, which only an aggregate over that array can read`` |
 | One condition on both an element and an inner array, on Snowflake | ``The snowflake dialect cannot query this array: one condition reads both `product` and the elements' own fields, which snowflake can read only in separate conditions`` |
 | Any arrow, on SQL Server | `The sqlserver dialect cannot query an array with ->` |
+| `exists` on an array, on SQL Server | `The sqlserver dialect cannot test an array with exists` |
+| A `having:` after `exists` on an array, on Trino, Presto, Databricks or Snowflake | ``The trino dialect cannot test an array with a `having:` after `exists`; test the value with a query on the array, such as `hits -> { aggregate: n is count() } > 2` `` |
+| `exists` on a field which is neither an array nor a `join_many` | `'device' is not an array or a join_many; exists takes an array or a join_many` |
 
 **On a `join_many`**
 
