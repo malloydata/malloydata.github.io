@@ -1,24 +1,43 @@
 >>>markdown
 # Row Queries and `exists`
 
-A row query, `rows -> { ... }`, runs a Malloy query on the rows that belong to the current row: the elements of an array in the row, or the rows a `join_many` matches for it. Its result is a value of that row, so it is used like any other dimension: grouped by, filtered on, or aggregated. The row is never fanned out to the rows it queries.
-
-`exists` tests those rows: whether any of them pass a `where:` and a `having:`.
+Use `exists` to filter on something that happened in a row's related rows: users who ordered something, or sessions where a purchase happened. With users and the items they ordered:
 
 ```malloy
-// The elements of an array in each session
-dimension: page_views is hits -> {
-  aggregate: n is count() { where: type = 'PAGE' }
+##! experimental.row_queries
+
+source: users is
+  duckdb.table('../data/users.parquet') extend {
+  primary_key: id
+  join_many: order_items is
+    duckdb.table('../data/order_items.parquet')
+    on order_items.user_id = id
 }
 
-// The rows a join_many matches for each user
 run: users -> {
   where: exists order_items -> { where: status = 'Returned' }
   aggregate: users_with_returns is count()
 }
 ```
 
-This is an experimental feature. Enable it with `##! experimental.row_queries` at the top of your `.malloy` file; `##! experimental.array_queries` turns on the same features.
+Row queries are the new idea behind it. Malloy treats an array almost exactly like a `join_many`, so both work the same way. A row query, `rows -> { ... }`, computes a value for each row from its related rows, and you use it like any dimension. For each user, the percent of orders returned:
+
+```malloy
+run: users -> {
+  select:
+    id
+    returned_pct is order_items -> {
+      aggregate: pct is
+        count() { where: status = 'Returned' } / count()
+    }
+}
+```
+
+A row query, `rows -> { ... }`, runs a Malloy query on the rows that belong to the current row: the elements of an array in the row, or the rows a `join_many` matches for it. Its result is a value of that row, so it can be used like any other dimension: grouped by, filtered on, or aggregated. The row is never fanned out to the rows it queries.
+
+`exists` tests an array or `join_many`: whether any of the rows it matches for the current row pass a `where:` and a `having:`.
+
+This is an experimental feature. Enable it with `##! experimental.row_queries` at the top of your `.malloy` file.
 
 For when to query an array in place rather than unnest it, and for worked examples, see [Working with Array and Nested Data](../patterns/arrays.malloynb).
 
