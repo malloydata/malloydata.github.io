@@ -1,0 +1,309 @@
+>>>markdown
+# Row Queries and `exists`
+
+A row query, `rows -> { ... }`, runs a Malloy query on the rows that belong to the current row: the elements of an array in the row, or the rows a `join_many` matches for it. Its result is a value of that row, so it is used like any other dimension: grouped by, filtered on, or aggregated. The row is never fanned out to the rows it queries.
+
+`exists` tests a `join_many`: whether any of the rows it matches for the current row pass a `where:` and a `having:`.
+
+```malloy
+dimension:
+  page_views is hits -> {
+    aggregate: n is count() { where: type = 'PAGE' }
+  }
+  has_long_flights is exists flights -> {
+    where: distance > 2500
+  }
+```
+
+This is an experimental feature. Enable it with `##! experimental.row_queries` at the top of your `.malloy` file; `##! experimental.array_queries` turns on the same features.
+
+For when to query an array in place rather than unnest it, and for worked examples, see [Working with Array and Nested Data](../patterns/arrays.malloynb).
+
+## Writing a row query
+
+```
+rows -> { query } -> { query } ...
+```
+
+- The left side names an array of the row, such as `hits`, or a `join_many` of the source, such as `flights`. To query an expression, make it a dimension first and query that.
+- The query runs with those rows as its source. Inside the braces, names are the rows' own fields: `type`, not `hits.type`. The row's other fields and the source's parameters are not visible there.
+- Each stage is a `{ ... }` block. A later stage runs on the rows of the stage before it.
+
+## What it returns
+
+What a row query returns depends only on the shape of its query.
+
+| Query | Result |
+|---|---|
+| One stage of `aggregate:` with one field | That value |
+| `select:`, `group_by:`, or more than one stage | An array of records |
+| One stage of `aggregate:` with several fields | An error |
+
+A row with no rows to query gets the query's value over no rows: 0 for a count or a sum, null for `max()` or `avg()`, and `[]` for an array of records.
+
+## `exists`
+
+```
+exists join_many -> { where: ...; having: ... }
+not exists join_many -> { where: ... }
+```
+
+- The query after `exists` takes only `where:` and `having:`. A `where:` tests each row; a `having:` tests the aggregates of the rows that belong to the current row.
+- A row with no matching rows is false, so `not exists` keeps it.
+
+```malloy
+dimension:
+  flies_long is exists flights -> {
+    where: distance > 2500
+  }
+  mostly_late is exists flights -> {
+    having: count() { where: dep_delay > 15 } / count() > 0.5
+  }
+```
+
+## On an array
+
+- For an array of scalars, the element is `each`: `tags -> { aggregate: n is count() { where: each = 'sale' } }`.
+- An array inside the elements can be aggregated, as in a query on a source: `product.productQuantity.sum()`.
+
+The examples below use the Google Analytics sample: each session has an array of `hits`, and each hit has an array of `product`.
+
+```malloy
+##! experimental.row_queries
+
+source: ga_sessions is
+  duckdb.table('../data/ga_sample.parquet') extend {
+  measure: session_count is count()
+}
+```
+
+**A count with a condition**, as a number or as a flag:
+
+```malloy
+dimension:
+  page_views is hits -> {
+    aggregate: n is count() { where: type = 'PAGE' }
+  }
+  purchased is hits -> {
+    aggregate: n is count() {
+      where: eCommerceAction.action_type = '6'
+    }
+  } > 0
+```
+
+**An aggregate of an array inside the elements**, here the units bought in each session:
+
+```malloy
+dimension: units_bought is hits -> {
+  aggregate: n is product.productQuantity.sum()
+}
+```
+
+**One element**, with `select:`, `order_by:` and `limit:`. The result is an array of records, which a path can reach into.
+
+```malloy
+dimension: landing_page is hits -> {
+  select: hitNumber, page.pagePath
+  order_by: hitNumber
+  limit: 1
+}
+
+run: ga_sessions -> {
+  group_by: landing_page.pagePath
+  aggregate: session_count
+}
+```
+
+**Using the result.** A dimension made by an arrow can be grouped by, filtered on and aggregated. Written inline, an aggregate of it uses the function form:
+
+```malloy
+run: ga_sessions -> {
+  where: purchased
+  aggregate:
+    units is units_bought.sum()
+    avg_views is page_views.avg()
+    longest is max(hits -> { aggregate: n is time.max() })
+}
+```
+
+### Database support for arrays
+
+A row query on an array which computes one value works on every database with nested data. One which returns an array works on DuckDB and BigQuery.
+
+| Database | One value | An array |
+|---|---|---|
+| DuckDB, BigQuery | yes | yes |
+| Postgres, MySQL | yes | — |
+| Trino, Presto, Databricks | yes, with the limits below | — |
+| Snowflake | yes, with the limits below | — |
+| SQL Server | — | — |
+
+On **Trino, Presto, Databricks and Snowflake**, the value is computed with the database's array functions, which take one aggregate over the elements' own fields. Inside the arrow, these are refused:
+
+- a `having:`;
+- a field which is not one aggregate, such as `time.max() - time.min()`. Compute each aggregate in its own arrow, and combine them outside;
+- a condition on an array inside the elements, unless the aggregate is of that array. `count() { where: product.productQuantity > 1 }` is refused; `product.count() { where: productQuantity > 1 }` works.
+
+On **Snowflake** also, one condition cannot read both an element's own fields and an array inside it. Write them as separate conditions.
+
+## On a `join_many`
+
+The examples below use the flights and carriers tables.
+
+```malloy
+##! experimental.row_queries
+
+source: carriers is
+  duckdb.table('../data/carriers.parquet') extend {
+  primary_key: code
+  join_many: flights is
+    duckdb.table('../data/flights.parquet')
+    on flights.carrier = code
+}
+```
+
+- The query runs on the joined source, grouped by the join's keys, and its result is joined back to each row on them. The `on:` gives the keys: it must be equalities joined by `and`, each comparing a field of the joined source with a field of this source.
+- Only a `join_many` of the source itself can be queried; one reached through another join, `c.flights -> { ... }`, cannot.
+- A row query on a `join_many` reads the whole joined table, whatever the query around it keeps.
+
+**A carrier's long flights**, as a number, and carriers that have any:
+
+```malloy
+run: carriers -> {
+  where: exists flights -> { where: distance > 2500 }
+  select:
+    nickname
+    long_flights is flights -> {
+      aggregate: n is count() { where: distance > 2500 }
+    }
+}
+```
+
+**A carrier's busiest routes**, as an array of records:
+
+```malloy
+run: carriers -> {
+  select:
+    nickname
+    top_routes is flights -> {
+      group_by: origin, destination
+      aggregate: n is count()
+      order_by: n desc
+      limit: 3
+    }
+}
+```
+
+**Carriers grouped by a value of their flights**, which takes a two-stage query without a row query:
+
+```malloy
+run: carriers -> {
+  group_by: flights_bucket is floor(flights -> {
+    aggregate: n is count()
+  } / 10000) * 10000
+  aggregate: carrier_count is count()
+}
+```
+
+### Database support for joins
+
+| Database | One value and `exists` | An array of records |
+|---|---|---|
+| DuckDB, BigQuery, Postgres, Snowflake, Trino | yes | yes |
+| MySQL | yes | yes, except a `select:` with `limit:` |
+| Presto, Databricks | yes | one stage only |
+| SQL Server | yes | — |
+
+### Known limits
+
+- Read through a join, for a row that join leaves unmatched, a row query gives its value over no rows, not null. If `carriers` declares `long_flights` as a dimension, a query on flights reads `c.long_flights` as 0 for a flight with no matching carrier, while the carrier's other fields are null.
+- A key that compares an integer column with a float column can match two groups past 2<sup>53</sup>, which counts the row twice.
+- On Databricks, a key read from a field of an array the row unnests gives SQL that Databricks rejects.
+
+## In a query or in a model
+
+A row query on a `join_many` reads the whole joined table again in every query that uses it. In a query, that is a question asked once. In a model, facts about each row are better kept in one source of per-row facts, joined with `join_one`: it reads the table once for every fact, and can be persisted.
+
+| Where | On a `join_many` | On an array |
+|---|---|---|
+| In a query (`run:`, `query:`) | Fine | Fine |
+| In a source (a dimension, its `where:`, a view) | A warning: use a source of per-row facts | Fine |
+
+```malloy
+source: carrier_facts is
+  duckdb.table('../data/flights.parquet') -> {
+  group_by: carrier
+  aggregate:
+    flight_count is count()
+    long_flights is count() { where: distance > 2500 }
+}
+
+source: carriers_with_facts is carriers extend {
+  join_one: facts is carrier_facts on facts.carrier = code
+  dimension:
+    flight_count is facts.flight_count ?? 0
+    long_flights is facts.long_flights ?? 0
+}
+```
+
+A carrier with no flights has no row in `carrier_facts`, so the `join_one` gives null; the `?? 0` belongs in the model. A row query gives 0 by itself.
+
+To keep a row query on a `join_many` in a source, silence the warning on the field, or on the source, with `#! nowarn=join_query_cost`:
+
+```malloy
+source: carriers_checked is carriers extend {
+  #! nowarn=join_query_cost
+  dimension: flies_long is exists flights -> {
+    where: distance > 2500
+  }
+}
+```
+
+## Errors
+
+Each of these is reported when the model is translated, or when the query is compiled.
+
+**On an array**
+
+| You wrote | The error |
+|---|---|
+| A field of the row inside the arrow, such as `count() { where: device.browser = 'Chrome' }` | `'device' is a field of the row; the query after 'hits ->' sees only the fields of its elements` |
+| `->` after an expression, such as `['a', 'b'] -> { ... }` | `Missing '}' before '->', or '->' on an expression: define the expression as a dimension and query that` |
+| `(hits -> { ... }).sum()` | ``A function of an expression is written `sum(expression)`; a method can follow only a field name`` |
+| An arrow without a name in `group_by:` | ``Missing '}' before '->', or a 'group_by:' entry without a name (ex: `some_name is ...`)`` |
+| `aggregate:` with several fields | ``A query on an array with only `aggregate:` must have one field`` |
+| An array result on a database which returns one value | ``The trino dialect can only query an array for one value: one stage of `aggregate:` with one field`` |
+| A `having:`, on Trino, Presto, Databricks or Snowflake | ``The trino dialect cannot query this array: it has a `having:` `` |
+| A field which is not one aggregate, on the same four | ``The trino dialect cannot query this array: `n` is not one aggregate`` |
+| A condition on an inner array, on the same four | ``The trino dialect cannot query this array: it reads `product.productQuantity`, from an array inside the elements, which only an aggregate over that array can read`` |
+| One condition on both an element and an inner array, on Snowflake | ``The snowflake dialect cannot query this array: one condition reads both `product` and the elements' own fields, which snowflake can read only in separate conditions`` |
+| Any arrow, on SQL Server | `The sqlserver dialect cannot query an array with ->` |
+
+**On a `join_many`**
+
+| You wrote | The error |
+|---|---|
+| A row query on a `join_one` | `'c' is a join_one; only a join_many can be queried with ->` |
+| A join reached through a join, `c.flights -> { ... }` | `'c.flights' is reached through a join; only a join_many of the source itself can be queried with ->` |
+| An `on:` with a condition other than an equality | `'flights' cannot be queried with ->: its on: must be equalities joined by and` |
+| An `on:` whose keys read no field of this source, such as `flights.carrier = 'AA'` | `'flights' cannot be queried with ->: its on: must compare a field of 'flights' with a field of this source` |
+| A row query on a join in that join's own `on:` | `'flights' cannot be tested with exists in its own on:` |
+| `aggregate:` with several fields, or a last stage of only `aggregate:` | ``A query on 'flights' gives one value from one stage of `aggregate:` with one field, or rows from a last stage with `group_by:` or `select:` `` |
+| A `having:` in a row query which gives one value | ``A query on 'flights' which gives one value has no groups for a `having:` to filter; to count only some rows, put a `where:` on the aggregate (`count() { where: ... }`), and to test the rows, use `exists flights -> { having: ... }` `` |
+| `all()` or `exclude()` in a row query which gives one value | `all() and exclude() have nothing to ungroup in a query on 'flights' which gives one value; use the aggregate itself` |
+| Anything but `where:` and `having:` after `exists` | ``The query after `exists` takes only `where:` and `having:` `` |
+| A `having:` after `exists` which is not an aggregate | ``A `having:` after `exists` tests the aggregates of the rows of 'flights' for one row; use `where:` to test each row`` |
+| A `having:` after `exists` which reads a field outside an aggregate | ``A `having:` after `exists` reads 'distance' only inside an aggregate of the rows of 'flights'; use `where:` to test each row`` |
+| A key which reads the join, such as `on flights.carrier = k` where `k is flights.carrier` | `A query on 'flights' cannot be keyed on 'k', which reads 'flights'; the other side of each equality in its on: must read only this source` |
+| A row query read through a join, whose key is an expression on this side | `A query on 'flights' is read through the join 'c', so 'flights.carrier' in its on: must be compared with a column of 'c', not an expression` |
+| A row query with its own `timezone:`, whose key is an expression on the joined side | `A query on 'flights' with its own timezone: needs each key in its on: to be a column of 'flights', and 'flights.dh' is an expression` |
+| An array of records, on SQL Server | ``'sqlserver' does not support nested queries, so it cannot return the rows of a query on 'flights'; a query of one `aggregate:` gives a value`` |
+| An array of records of more than one stage, on Presto or Databricks | `'presto' does not support a multi-stage pipeline ('->') in the rows of a query on 'flights'` |
+
+**The warning**, for a row query on a `join_many` declared in a source:
+
+```
+`flights -> { … }` in a source reads all of 'flights' again in
+every query that uses it; to read it once, join a source of
+per-row facts with join_one, or add `#! nowarn=join_query_cost`
+```

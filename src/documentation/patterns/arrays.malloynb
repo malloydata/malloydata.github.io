@@ -70,14 +70,14 @@ source: ga_sessions is
 
 `page_views` is a dimension of the session, like `device.browser`. Nothing is unnested and the session is not fanned out, so it can be grouped by, filtered on, or aggregated like any other dimension. Inside the braces, names are the element's own (`type`, not `hits.type`): the query's source is one session's hits.
 
-The arrow is experimental, so a file that uses it needs `##! experimental.array_queries` at the top. Its reference is the [Queries on Arrays](../experiments/array_queries.malloynb) experiment page.
+The arrow is experimental, so a file that uses it needs `##! experimental.row_queries` (or `##! experimental.array_queries`) at the top. Its reference is the [Row Queries and `exists`](../experiments/row_queries.malloynb) experiment page.
 
 | | Unnesting (`hits.type`) | Querying in place (`hits -> { ... }`) |
 |---|---|---|
 | The question is about | the hits, across sessions | each session, from its hits |
 | Rows the query sees | one per hit | one per session |
 | The result is | a measure, or a dimension of the hit | a value of the session |
-| Works for | every database with nested data | one value: every database with nested data; an array: DuckDB and BigQuery ([Database support](../experiments/array_queries.malloynb#database-support)) |
+| Works for | every database with nested data | one value: every database with nested data; an array: DuckDB and BigQuery ([Database support](../experiments/row_queries.malloynb#database-support-for-arrays)) |
 
 ## Why query in place
 
@@ -404,4 +404,4 @@ A dimension made by an arrow can be aggregated like any other: `units_bought.sum
 
 ## Reference
 
-What a query on an array returns, which databases run it, and the errors for what a database cannot run are on the [Queries on Arrays](../experiments/array_queries.malloynb) experiment page.
+What a query on an array returns, which databases run it, and the errors for what a database cannot run are on the [Row Queries and `exists`](../experiments/row_queries.malloynb) experiment page.

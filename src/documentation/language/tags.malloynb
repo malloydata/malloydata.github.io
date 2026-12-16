@@ -96,11 +96,26 @@ Anything else (a bare word `#NO_UI`, an unclosed bracket `#(docs`, trailing junk
 | route | written as | who reads it |
 | --- | --- | --- |
 | `''` (empty) | `# tag` / `## tag` | the renderer |
-| `!` | `##! flag` | the compiler (compiler flags) |
+| `!` | `##! flag`, `#! nowarn=...` | the compiler (compiler flags, and silencing a warning) |
 | `@` | `#@ directive` | the foundation persistence layer |
 | `"` | `#" markdown` | the explorer (description strings, rendered as markdown) |
 
 App routes use the bracketed form: `#(myApp) ...`. The route name is whatever the app claims. The Malloy [documentation site](https://malloydata.dev/) is the informal registry for claimed routes — claim yours there if you publish an app that reads annotations.
+
+## Silencing a warning
+
+`#! nowarn=<name>` on an object silences that warning for the object and everything inside it. The name is the warning's code with `_` for `-`, such as `join_query_cost`; a list, `#! nowarn=[a, b]`, names several.
+
+```malloy
+source: carriers_checked is carriers extend {
+  #! nowarn=join_query_cost
+  dimension: flies_long is exists flights -> {
+    where: distance > 2500
+  }
+}
+```
+
+Written before a `source:`, it covers every field of that source. A model-level `##!` line does not silence a warning.
 
 # Tags
 
