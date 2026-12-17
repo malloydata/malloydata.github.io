@@ -3,6 +3,8 @@
 
 Publisher serves Malloy models through APIs—for tools, applications, and AI agents.
 
+Publisher is open source (MIT), created and maintained by [Credible](https://www.credibledata.com). Its source is at [malloydata/publisher](https://github.com/malloydata/publisher), and its Docker image is published under Credible's Docker Hub namespace, `ms2data`.
+
 Once published, your models can be accessed via:
 
 - **Web UI** at `localhost:4000` – Browse and query models in your browser
@@ -198,7 +200,7 @@ bun run start
 
 ### Option 3: Docker
 
-Mount your config and packages into the container:
+The image is [`ms2data/malloy-publisher`](https://hub.docker.com/r/ms2data/malloy-publisher), published by Credible from the Publisher repository. Mount your config and packages into the container:
 
 ```bash
 docker run -p 4000:4000 -p 4040:4040 \
