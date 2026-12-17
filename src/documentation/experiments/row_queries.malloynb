@@ -279,6 +279,8 @@ A row query on a `join_many` reads the whole joined table again in every query t
 | In a query (`run:`, `query:`) | Fine | Fine |
 | In a source (a dimension, its `where:`, a view) | A warning: use a source of per-row facts | Fine |
 
+A source made by a query, such as `user_order_facts` below, is not warned: it is the source of per-row facts.
+
 ```malloy
 source: user_order_facts is
   duckdb.table('../data/order_items.parquet') -> {
@@ -341,22 +343,25 @@ Each of these is reported when the model is translated, or when the query is com
 | An `on:` with a condition other than an equality | `'order_items' cannot be queried with ->: its on: must be equalities joined by and` |
 | An `on:` whose keys read no field of this source, such as `order_items.user_id = 1` | `'order_items' cannot be queried with ->: its on: must compare a field of 'order_items' with a field of this source` |
 | A row query on a join in that join's own `on:` | `'order_items' cannot be tested with exists in its own on:` |
-| `aggregate:` with several fields, or a last stage of only `aggregate:` | ``A query on 'order_items' gives one value from one stage of `aggregate:` with one field, or rows from a last stage with `group_by:` or `select:` `` |
+| `aggregate:` with several fields, or a last stage without `group_by:` or `select:` | ``A query on 'order_items' gives one value from one stage of `aggregate:` with one field, or rows from a last stage with `group_by:` or `select:` `` |
+| A row query with no `group_by:`, `aggregate:` or `select:` | ``A query on 'order_items' needs a `group_by:`, `aggregate:` or `select:` `` |
 | A `having:` in a row query which gives one value | ``A query on 'order_items' which gives one value has no groups for a `having:` to filter; to count only some rows, put a `where:` on the aggregate (`count() { where: ... }`), and to test the rows, use `exists order_items -> { having: ... }` `` |
 | `all()` or `exclude()` in a row query which gives one value | `all() and exclude() have nothing to ungroup in a query on 'order_items' which gives one value; use the aggregate itself` |
 | Anything but `where:` and `having:` after `exists` | ``The query after `exists` takes only `where:` and `having:` `` |
 | A `having:` after `exists` which is not an aggregate | ``A `having:` after `exists` tests the aggregates of the rows of 'order_items' for one row; use `where:` to test each row`` |
-| A `having:` after `exists` which reads a field outside an aggregate | ``A `having:` after `exists` reads 'sale_price' only inside an aggregate of the rows of 'order_items'; use `where:` to test each row`` |
+| A `having:` after `exists` which reads a field outside an aggregate | ``'sale_price' is read outside an aggregate in the `having:` after `exists order_items ->`; put it inside an aggregate, or test each row with `where:` `` |
 | A key which reads the join, such as `on order_items.user_id = k` where `k is order_items.user_id` | `A query on 'order_items' cannot be keyed on 'k', which reads 'order_items'; the other side of each equality in its on: must read only this source` |
 | A row query read through a join, whose key is an expression on this side | `A query on 'order_items' is read through the join 'u', so 'order_items.user_id' in its on: must be compared with a column of 'u', not an expression` |
 | A row query with its own `timezone:`, whose key is an expression on the joined side | `A query on 'order_items' with its own timezone: needs each key in its on: to be a column of 'order_items', and 'order_items.ordered_hour' is an expression` |
+| Joining a source whose `where:` has a row query on its own join | ``'u' joins a source whose `where:` reads a query on 'order_items'; a source like that cannot be joined`` |
+| Unnesting the rows of a row query whose key reads another join of the source | `The rows of the query on 'order_items' cannot be unnested here, because its key reads 'u'; read them as an array, without unnesting them` |
 | An array of records, on SQL Server | ``'sqlserver' does not support nested queries, so it cannot return the rows of a query on 'order_items'; a query of one `aggregate:` gives a value`` |
 | An array of records of more than one stage, on Presto or Databricks | `'presto' does not support a multi-stage pipeline ('->') in the rows of a query on 'order_items'` |
 
 **The warning**, for a row query on a `join_many` declared in a source:
 
 ```
-`order_items -> { … }` in a source reads all of 'order_items'
+`order_items -> { ... }` in a source reads all of 'order_items'
 again in every query that uses it; to read it once, join a
 source of per-row facts with join_one, or add
 `#! nowarn=join_query_cost`
