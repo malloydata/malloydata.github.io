@@ -269,6 +269,9 @@ A user with no orders spent 0, so they are in the first bucket.
 - Read through a join, for a row that join leaves unmatched, a row query gives its value over no rows, not null. If `users` declares `jeans_items` as a dimension, a query on order items reads `u.jeans_items` as 0 for an item with no matching user, while the user's other fields are null.
 - A key that compares an integer column with a float column can match two groups past 2<sup>53</sup>, which counts the row twice.
 - On Databricks, a key read from a field of an array the row unnests gives SQL that Databricks rejects.
+- A source whose `where:` has a row query on one of its joins can be queried, but not joined into another source. To filter a source you join, filter on a source of per-row facts instead.
+- A row query cannot be read in the `on:` of a join it is keyed through.
+- The rows of a row query cannot be unnested when its key reads another join of the source; read them as an array.
 
 ## In a query or in a model
 
@@ -353,8 +356,9 @@ Each of these is reported when the model is translated, or when the query is com
 | A key which reads the join, such as `on order_items.user_id = k` where `k is order_items.user_id` | `A query on 'order_items' cannot be keyed on 'k', which reads 'order_items'; the other side of each equality in its on: must read only this source` |
 | A row query read through a join, whose key is an expression on this side | `A query on 'order_items' is read through the join 'u', so 'order_items.user_id' in its on: must be compared with a column of 'u', not an expression` |
 | A row query with its own `timezone:`, whose key is an expression on the joined side | `A query on 'order_items' with its own timezone: needs each key in its on: to be a column of 'order_items', and 'order_items.ordered_hour' is an expression` |
-| Joining a source whose `where:` has a row query on its own join | ``'u' joins a source whose `where:` reads a query on 'order_items'; a source like that cannot be joined`` |
-| Unnesting the rows of a row query whose key reads another join of the source | `The rows of the query on 'order_items' cannot be unnested here, because its key reads 'u'; read them as an array, without unnesting them` |
+| Joining a source whose `where:` has a row query on its own join | ``A query on 'order_items' in the `where:` of a joined source, 'u', is not supported; filter on a source of per-row facts instead`` |
+| A row query in the `on:` of a join it is keyed through | ``A query on 'order_items' in the `on:` of 'u', keyed through 'u', is not supported`` |
+| Unnesting the rows of a row query whose key reads another join of the source | `Unnesting the rows of a query on 'order_items', keyed through 'u', is not supported; read them as an array instead` |
 | An array of records, on SQL Server | ``'sqlserver' does not support nested queries, so it cannot return the rows of a query on 'order_items'; a query of one `aggregate:` gives a value`` |
 | An array of records of more than one stage, on Presto or Databricks | `'presto' does not support a multi-stage pipeline ('->') in the rows of a query on 'order_items'` |
 
