@@ -303,11 +303,11 @@ source: users_with_facts is users extend {
 
 A user with no orders has no row in `user_order_facts`, so the `join_one` gives null; the `?? 0` belongs in the model. In the sample, 34,718 users have no orders. A row query gives 0 by itself.
 
-To keep a row query on a `join_many` in a source, silence the warning on the field, or on the source, with `#! nowarn=join_query_cost`:
+To keep a row query on a `join_many` in a source, suppress the warning on the field or the source with `#! suppress { join_query_cost }`, or in the whole file with `##! suppress { join_query_cost }`:
 
 ```malloy
 source: users_checked is users extend {
-  #! nowarn=join_query_cost
+  #! suppress { join_query_cost }
   dimension: bought_jeans is exists order_items -> {
     where: inventory_items.product_category = 'Jeans'
   }
@@ -368,5 +368,5 @@ Each of these is reported when the model is translated, or when the query is com
 `order_items -> { ... }` in a source reads all of 'order_items'
 again in every query that uses it; to read it once, join a
 source of per-row facts with join_one, or add
-`#! nowarn=join_query_cost`
+`#! suppress { join_query_cost }`
 ```
