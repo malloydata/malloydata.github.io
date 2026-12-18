@@ -342,6 +342,7 @@ Each of these is reported when the model is translated, or when the query is com
 | You wrote | The error |
 |---|---|
 | A row query on a `join_one` | `'u' is a join_one; only a join_many can be queried with ->` |
+| A row query that reads a join of the joined source declared `inner`, `right` or `full` (`experimental.join_types`) | ``A query on 'order_items' which reads 'inventory_items', declared as an inner join, is not supported`` |
 | A join reached through a join, `u.order_items -> { ... }` | `'u.order_items' is reached through a join; only a join_many of the source itself can be queried with ->` |
 | An `on:` with a condition other than an equality | `'order_items' cannot be queried with ->: its on: must be equalities joined by and` |
 | An `on:` whose keys read no field of this source, such as `order_items.user_id = 1` | `'order_items' cannot be queried with ->: its on: must compare a field of 'order_items' with a field of this source` |
