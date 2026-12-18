@@ -1,0 +1,373 @@
+>>>markdown
+# Row Queries and `exists`
+
+Use `exists` to filter on something that happened in a row's related rows: users who ordered something, or sessions where a purchase happened. With users and the items they ordered:
+
+```malloy
+##! experimental.row_queries
+
+source: users is
+  duckdb.table('../data/users.parquet') extend {
+  primary_key: id
+  join_many: order_items is
+    duckdb.table('../data/order_items.parquet')
+    on order_items.user_id = id
+}
+
+run: users -> {
+  where: exists order_items -> { where: status = 'Returned' }
+  aggregate: users_with_returns is count()
+}
+```
+
+Row queries are the new idea behind it. Malloy treats an array almost exactly like a `join_many`, so both work the same way. A row query, `rows -> { ... }`, computes a value for each row from its related rows, and you use it like any dimension. For each user, the percent of orders returned:
+
+```malloy
+run: users -> {
+  select:
+    id
+    returned_pct is order_items -> {
+      aggregate: pct is
+        count() { where: status = 'Returned' } / count()
+    }
+}
+```
+
+A row query, `rows -> { ... }`, runs a Malloy query on the rows that belong to the current row: the elements of an array in the row, or the rows a `join_many` matches for it. Its result is a value of that row, so it can be used like any other dimension: grouped by, filtered on, or aggregated. The row is never fanned out to the rows it queries.
+
+`exists` tests an array or `join_many`: whether any of the rows it matches for the current row pass a `where:` and a `having:`.
+
+This is an experimental feature. Enable it with `##! experimental.row_queries` at the top of your `.malloy` file.
+
+For when to query an array in place rather than unnest it, and for worked examples, see [Working with Array and Nested Data](../patterns/arrays.malloynb).
+
+## Writing a row query
+
+```
+rows -> { query } -> { query } ...
+```
+
+- The left side names an array of the row, such as `hits`, or a `join_many` of the source, such as `order_items`. To query an expression, make it a dimension first and query that.
+- The query runs with those rows as its source. Inside the braces, names are the rows' own fields: `type`, not `hits.type`. The row's other fields and the source's parameters are not visible there.
+- Each stage is a `{ ... }` block. A later stage runs on the rows of the stage before it.
+
+## What it returns
+
+What a row query returns depends only on the shape of its query.
+
+| Query | Result |
+|---|---|
+| One stage of `aggregate:` with one field | That value |
+| `select:`, `group_by:`, or more than one stage | An array of records |
+| One stage of `aggregate:` with several fields | An error |
+
+A row with no rows to query gets the query's value over no rows: 0 for a count or a sum, null for `max()` or `avg()`, and `[]` for an array of records.
+
+## `exists`
+
+```
+exists rows -> { where: ...; having: ... }
+not exists rows -> { where: ... }
+```
+
+- `rows` is an array of the row or a `join_many` of the source, as for a row query.
+- The query after `exists` takes only `where:` and `having:`. A `where:` tests each row; a `having:` tests the aggregates of the rows that belong to the current row.
+- A row with no rows to test is false, so `not exists` keeps it.
+- On an array, `exists` with only `where:` works wherever a row query on an array computes one value. With a `having:`, it works where a row query on an array can have one: not on Trino, Presto, Databricks or Snowflake.
+
+```malloy
+// Sessions with a purchase
+run: ga_sessions -> {
+  where: exists hits -> {
+    where: eCommerceAction.action_type = '6'
+  }
+  aggregate: session_count
+}
+
+// Users who returned more than half of what they bought
+run: users -> {
+  where: exists order_items -> {
+    having:
+      count() { where: status = 'Returned' } / count() > 0.5
+  }
+  aggregate: user_count is count()
+}
+
+// Users with no completed order, including those with no orders
+run: users -> {
+  where: not exists order_items -> {
+    where: status = 'Complete'
+  }
+  aggregate: user_count is count()
+}
+```
+
+## On an array
+
+- For an array of scalars, the element is `each`: `tags -> { aggregate: n is count() { where: each = 'sale' } }`.
+- An array inside the elements can be aggregated, as in a query on a source: `product.productQuantity.sum()`.
+
+The examples below use the Google Analytics sample: each session has an array of `hits`, and each hit has an array of `product`.
+
+```malloy
+##! experimental.row_queries
+
+source: ga_sessions is
+  duckdb.table('../data/ga_sample.parquet') extend {
+  measure: session_count is count()
+}
+```
+
+**A count with a condition**, as a number or as a flag:
+
+```malloy
+dimension:
+  page_views is hits -> {
+    aggregate: n is count() { where: type = 'PAGE' }
+  }
+  purchased is hits -> {
+    aggregate: n is count() {
+      where: eCommerceAction.action_type = '6'
+    }
+  } > 0
+```
+
+**An aggregate of an array inside the elements**, here the units bought in each session:
+
+```malloy
+dimension: units_bought is hits -> {
+  aggregate: n is product.productQuantity.sum()
+}
+```
+
+**One element**, with `select:`, `order_by:` and `limit:`. The result is an array of records, which a path can reach into.
+
+```malloy
+dimension: landing_page is hits -> {
+  select: hitNumber, page.pagePath
+  order_by: hitNumber
+  limit: 1
+}
+
+run: ga_sessions -> {
+  group_by: landing_page.pagePath
+  aggregate: session_count
+}
+```
+
+**Using the result.** A dimension made by an arrow can be grouped by, filtered on and aggregated. Written inline, an aggregate of it uses the function form:
+
+```malloy
+run: ga_sessions -> {
+  where: purchased
+  aggregate:
+    units is units_bought.sum()
+    avg_views is page_views.avg()
+    longest is max(hits -> { aggregate: n is time.max() })
+}
+```
+
+### Database support for arrays
+
+A row query on an array which computes one value works on every database with nested data. One which returns an array works on DuckDB and BigQuery.
+
+| Database | One value | An array |
+|---|---|---|
+| DuckDB, BigQuery | yes | yes |
+| Postgres, MySQL | yes | — |
+| Trino, Presto, Databricks | yes, with the limits below | — |
+| Snowflake | yes, with the limits below | — |
+| SQL Server | — | — |
+
+On **Trino, Presto, Databricks and Snowflake**, the value is computed with the database's array functions, which take one aggregate over the elements' own fields. Inside the arrow, these are refused:
+
+- a `having:`;
+- a field which is not one aggregate, such as `time.max() - time.min()`. Compute each aggregate in its own arrow, and combine them outside;
+- a condition on an array inside the elements, unless the aggregate is of that array. `count() { where: product.productQuantity > 1 }` is refused; `product.count() { where: productQuantity > 1 }` works.
+
+On **Snowflake** also, one condition cannot read both an element's own fields and an array inside it. Write them as separate conditions.
+
+## On a `join_many`
+
+The examples below use the e-commerce sample: users, the items they ordered, and the inventory each item came from.
+
+```malloy
+##! experimental.row_queries
+
+source: users is
+  duckdb.table('../data/users.parquet') extend {
+  primary_key: id
+  join_many: order_items is
+    duckdb.table('../data/order_items.parquet') extend {
+      join_one: inventory_items is
+        duckdb.table('../data/inventory_items.parquet')
+        on inventory_item_id = inventory_items.id
+    } on order_items.user_id = id
+}
+```
+
+- The query runs on the joined source, grouped by the join's keys, and its result is joined back to each row on them. The `on:` gives the keys: it must be equalities joined by `and`, each comparing a field of the joined source with a field of this source.
+- Inside the braces, the joined source's own joins can be read, such as `inventory_items.product_category`.
+- Only a `join_many` of the source itself can be queried; one reached through another join, `u.order_items -> { ... }`, cannot.
+- A row query on a `join_many` reads the whole joined table, whatever the query around it keeps.
+
+**Repeat buyers, by how many jeans they bought.** The `exists` keeps users with two or more items; the row query counts each user's jeans, and the users are grouped by that count. Without row queries this takes a two-stage query.
+
+```malloy
+run: users -> {
+  where: exists order_items -> { having: count() >= 2 }
+  group_by: jeans_items is order_items -> {
+    aggregate: n is count() {
+      where: inventory_items.product_category = 'Jeans'
+    }
+  }
+  aggregate: user_count is count()
+}
+```
+
+Of the users with two or more items, 47,649 bought no jeans, 16,667 bought one pair and 3,067 bought two.
+
+**Each user's three largest items**, as an array of records:
+
+```malloy
+run: users -> {
+  where: state = 'Oregon'
+  select:
+    id
+    top_items is order_items -> {
+      select: created_at, sale_price
+      order_by: sale_price desc
+      limit: 3
+    }
+}
+```
+
+**Users grouped by what they spent**, in buckets of $100:
+
+```malloy
+run: users -> {
+  group_by: spend_bucket is floor(order_items -> {
+    aggregate: spend is sale_price.sum()
+  } / 100) * 100
+  aggregate: user_count is count()
+}
+```
+
+A user with no orders spent 0, so they are in the first bucket.
+
+### Database support for joins
+
+| Database | One value and `exists` | An array of records |
+|---|---|---|
+| DuckDB, BigQuery, Postgres, Snowflake, Trino | yes | yes |
+| MySQL | yes | yes, except a `select:` with `limit:` |
+| Presto, Databricks | yes | one stage only |
+| SQL Server | yes | — |
+
+### Known limits
+
+- Read through a join, for a row that join leaves unmatched, a row query gives its value over no rows, not null. If `users` declares `jeans_items` as a dimension, a query on order items reads `u.jeans_items` as 0 for an item with no matching user, while the user's other fields are null.
+- A key that compares an integer column with a float column can match two groups past 2<sup>53</sup>, which counts the row twice.
+- On Databricks, a key read from a field of an array the row unnests gives SQL that Databricks rejects.
+- A source whose `where:` has a row query on one of its joins can be queried, but not joined into another source. To filter a source you join, filter on a source of per-row facts instead.
+- A row query cannot be read in the `on:` of a join it is keyed through.
+- The rows of a row query cannot be unnested when its key reads another join of the source; read them as an array.
+
+## In a query or in a model
+
+A row query on a `join_many` reads the whole joined table again in every query that uses it. In a query, that is a question asked once. In a model, facts about each row are better kept in one source of per-row facts, joined with `join_one`: it reads the table once for every fact, and can be persisted.
+
+| Where | On a `join_many` | On an array |
+|---|---|---|
+| In a query (`run:`, `query:`) | Fine | Fine |
+| In a source (a dimension, its `where:`, a view) | A warning: use a source of per-row facts | Fine |
+
+A source made by a query, such as `user_order_facts` below, is not warned: it is the source of per-row facts.
+
+```malloy
+source: user_order_facts is
+  duckdb.table('../data/order_items.parquet') -> {
+  group_by: user_id
+  aggregate:
+    lifetime_orders is count()
+    lifetime_spend is sale_price.sum()
+}
+
+source: users_with_facts is users extend {
+  join_one: facts is user_order_facts on facts.user_id = id
+  dimension:
+    lifetime_orders is facts.lifetime_orders ?? 0
+    lifetime_spend is facts.lifetime_spend ?? 0
+}
+```
+
+A user with no orders has no row in `user_order_facts`, so the `join_one` gives null; the `?? 0` belongs in the model. In the sample, 34,718 users have no orders. A row query gives 0 by itself.
+
+To keep a row query on a `join_many` in a source, suppress the warning on the field or the source with `#! suppress { join_query_cost }`, or in the whole file with `##! suppress { join_query_cost }`:
+
+```malloy
+source: users_checked is users extend {
+  #! suppress { join_query_cost }
+  dimension: bought_jeans is exists order_items -> {
+    where: inventory_items.product_category = 'Jeans'
+  }
+}
+```
+
+## Errors
+
+Each of these is reported when the model is translated, or when the query is compiled.
+
+**On an array**
+
+| You wrote | The error |
+|---|---|
+| A field of the row inside the arrow, such as `count() { where: device.browser = 'Chrome' }` | `'device' is a field of the row; the query after 'hits ->' sees only the fields of its elements` |
+| `->` after an expression, such as `['a', 'b'] -> { ... }` | `Missing '}' before '->', or '->' on an expression: define the expression as a dimension and query that` |
+| `(hits -> { ... }).sum()` | ``A function of an expression is written `sum(expression)`; a method can follow only a field name`` |
+| An arrow without a name in `group_by:` | ``Missing '}' before '->', or a 'group_by:' entry without a name (ex: `some_name is ...`)`` |
+| `aggregate:` with several fields | ``A query on an array with only `aggregate:` must have one field`` |
+| An array result on a database which returns one value | ``The trino dialect can only query an array for one value: one stage of `aggregate:` with one field`` |
+| A `having:`, on Trino, Presto, Databricks or Snowflake | ``The trino dialect cannot query this array: it has a `having:` `` |
+| A field which is not one aggregate, on the same four | ``The trino dialect cannot query this array: `n` is not one aggregate`` |
+| A condition on an inner array, on the same four | ``The trino dialect cannot query this array: it reads `product.productQuantity`, from an array inside the elements, which only an aggregate over that array can read`` |
+| One condition on both an element and an inner array, on Snowflake | ``The snowflake dialect cannot query this array: one condition reads both `product` and the elements' own fields, which snowflake can read only in separate conditions`` |
+| Any arrow, on SQL Server | `The sqlserver dialect cannot query an array with ->` |
+| `exists` on an array, on SQL Server | `The sqlserver dialect cannot test an array with exists` |
+| A `having:` after `exists` on an array, on Trino, Presto, Databricks or Snowflake | ``The trino dialect cannot test an array with a `having:` after `exists`; test the value with a query on the array, such as `hits -> { aggregate: n is count() } > 2` `` |
+| `exists` on a field which is neither an array nor a `join_many` | `'device' is not an array or a join_many; exists takes an array or a join_many` |
+
+**On a `join_many`**
+
+| You wrote | The error |
+|---|---|
+| A row query on a `join_one` | `'u' is a join_one; only a join_many can be queried with ->` |
+| A row query that reads a join of the joined source declared `inner`, `right` or `full` (`experimental.join_types`) | ``A query on 'order_items' which reads 'inventory_items', declared as an inner join, is not supported`` |
+| A join reached through a join, `u.order_items -> { ... }` | `'u.order_items' is reached through a join; only a join_many of the source itself can be queried with ->` |
+| An `on:` with a condition other than an equality | `'order_items' cannot be queried with ->: its on: must be equalities joined by and` |
+| An `on:` whose keys read no field of this source, such as `order_items.user_id = 1` | `'order_items' cannot be queried with ->: its on: must compare a field of 'order_items' with a field of this source` |
+| A row query on a join in that join's own `on:` | `'order_items' cannot be tested with exists in its own on:` |
+| `aggregate:` with several fields, or a last stage without `group_by:` or `select:` | ``A query on 'order_items' gives one value from one stage of `aggregate:` with one field, or rows from a last stage with `group_by:` or `select:` `` |
+| A row query with no `group_by:`, `aggregate:` or `select:` | ``A query on 'order_items' needs a `group_by:`, `aggregate:` or `select:` `` |
+| A `having:` in a row query which gives one value | ``A query on 'order_items' which gives one value has no groups for a `having:` to filter; to count only some rows, put a `where:` on the aggregate (`count() { where: ... }`), and to test the rows, use `exists order_items -> { having: ... }` `` |
+| `all()` or `exclude()` in a row query which gives one value | `all() and exclude() have nothing to ungroup in a query on 'order_items' which gives one value; use the aggregate itself` |
+| Anything but `where:` and `having:` after `exists` | ``The query after `exists` takes only `where:` and `having:` `` |
+| A `having:` after `exists` which is not an aggregate | ``A `having:` after `exists` tests the aggregates of the rows of 'order_items' for one row; use `where:` to test each row`` |
+| A `having:` after `exists` which reads a field outside an aggregate | ``'sale_price' is read outside an aggregate in the `having:` after `exists order_items ->`; put it inside an aggregate, or test each row with `where:` `` |
+| A key which reads the join, such as `on order_items.user_id = k` where `k is order_items.user_id` | `A query on 'order_items' cannot be keyed on 'k', which reads 'order_items'; the other side of each equality in its on: must read only this source` |
+| A row query read through a join, whose key is an expression on this side | `A query on 'order_items' is read through the join 'u', so 'order_items.user_id' in its on: must be compared with a column of 'u', not an expression` |
+| A row query with its own `timezone:`, whose key is an expression on the joined side | `A query on 'order_items' with its own timezone: needs each key in its on: to be a column of 'order_items', and 'order_items.ordered_hour' is an expression` |
+| Joining a source whose `where:` has a row query on its own join | ``A query on 'order_items' in the `where:` of a joined source, 'u', is not supported; filter on a source of per-row facts instead`` |
+| A row query in the `on:` of a join it is keyed through | ``A query on 'order_items' in the `on:` of 'u', keyed through 'u', is not supported`` |
+| Unnesting the rows of a row query whose key reads another join of the source | `Unnesting the rows of a query on 'order_items', keyed through 'u', is not supported; read them as an array instead` |
+| An array of records, on SQL Server | ``'sqlserver' does not support nested queries, so it cannot return the rows of a query on 'order_items'; a query of one `aggregate:` gives a value`` |
+| An array of records of more than one stage, on Presto or Databricks | `'presto' does not support a multi-stage pipeline ('->') in the rows of a query on 'order_items'` |
+
+**The warning**, for a row query on a `join_many` declared in a source:
+
+```
+`order_items -> { ... }` in a source reads all of 'order_items'
+again in every query that uses it; to read it once, join a
+source of per-row facts with join_one, or add
+`#! suppress { join_query_cost }`
+```

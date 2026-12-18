@@ -96,11 +96,31 @@ Anything else (a bare word `#NO_UI`, an unclosed bracket `#(docs`, trailing junk
 | route | written as | who reads it |
 | --- | --- | --- |
 | `''` (empty) | `# tag` / `## tag` | the renderer |
-| `!` | `##! flag` | the compiler (compiler flags) |
+| `!` | `##! flag`, `#! suppress { ... }` | the compiler (compiler flags, and suppressing a warning) |
 | `@` | `#@ directive` | the foundation persistence layer |
 | `"` | `#" markdown` | the explorer (description strings, rendered as markdown) |
 
 App routes use the bracketed form: `#(myApp) ...`. The route name is whatever the app claims. The Malloy [documentation site](https://malloydata.dev/) is the informal registry for claimed routes — claim yours there if you publish an app that reads annotations.
+
+## Suppressing a warning
+
+`suppress` names warnings the compiler does not report. On an object, `#! suppress { name }` suppresses that warning in the object and everything inside it; in a file, `##! suppress { name }` suppresses it in the whole file.
+
+```malloy
+source: users_checked is users extend {
+  #! suppress { join_query_cost }
+  dimension: bought_jeans is exists order_items -> {
+    where: inventory_items.product_category = 'Jeans'
+  }
+}
+```
+
+- The name is the warning's code with each `-` written as `_`, such as `join_query_cost`, or the code exactly as it is reported, in backticks: ``#! suppress { `join-query-cost` }``. A code with dashes and no backticks suppresses nothing.
+- Several names go in one set: `#! suppress { join_query_cost null_typed_field_definition }`.
+- `#! suppress.join_query_cost` is the same as `#! suppress { join_query_cost }`.
+- Written before a `source:`, it covers everything in that source. A `where:`, `primary_key:` or `timezone:` takes no annotation; to suppress a warning in one, put the `suppress` on the source.
+- A file flag covers only the file it is written in, not the files that import it.
+- Only warnings are suppressed. Errors are always reported.
 
 # Tags
 
