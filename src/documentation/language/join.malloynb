@@ -13,6 +13,8 @@ In Malloy, syntaxes for join are:
 ```malloy
 join_one: <<source name>> [is <<source>>] on <<boolean expression>>
 join_one: <<source name>> [is <<source>>] with <<foreign key expression>>
+join_one_where_exists: <<source name>> [is <<source>>] on <<boolean expression>>
+join_one_where_exists: <<source name>> [is <<source>>] with <<foreign key expression>>
 join_many: <<source name>> [is <<source>>] on <<boolean expression>>
 join_cross: <<source name>> [is <<source>>] [on <<boolean expression>>]
 ```
@@ -30,6 +32,8 @@ join_cross: order_items2 is duckdb.table('data/order_items.parquet') on user_id 
 >>>markdown
 
 `join_one:` - the table we are joining has one row for each row in the source table.
+
+`join_one_where_exists:` - a `join_one:` which also keeps only the rows of the source that have a match. See [Keeping Only Rows That Match](#keeping-only-rows-that-match).
 
 `join_many:` - the table we are joining has many rows for each row in the source table
 
@@ -168,9 +172,51 @@ run: flights4 -> {
 
 For more examples and how to reason about aggregation across joins, review the [Aggregates](aggregates.malloynb) section.
 
-## Inner Joins
+## Keeping Only Rows That Match
 
-Inner join are essentially left joins with an additional condition that the parent table has matches in the joined table. The example below functions logically as an <code>INNER JOIN</code>, returning only users that have at least one row in the orders table, and only orders that have an associated user.
+`join_one_where_exists:` declares a `join_one:` and also makes the source keep only the rows where the join matched. It is how to write a source that starts from one table but is filtered by another: products, but only the ones in stock; users, but only the ones in an experiment; flights, but only the ones flown by newer aircraft.
+>>>malloy
+source: new_aircraft is duckdb.table('../data/aircraft.parquet') extend {
+  primary_key: tail_num
+  where: year_built >= 2000
+}
+
+source: new_aircraft_flights is duckdb.table('../data/flights.parquet') extend {
+  join_one_where_exists: new_aircraft with tail_num
+}
+
+run: new_aircraft_flights -> { aggregate: flight_count is count() }
+>>>markdown
+
+The filter belongs to the source, so every query on it sees the same rows, whether or not the query reads the join. The query above counts only the flights flown by an aircraft built in 2000 or later, though it names no field of `new_aircraft`.
+
+It is the same as a `join_one:` with a `where:` testing that the join matched:
+>>>markdown
+```malloy
+source: new_aircraft_flights is duckdb.table('../data/flights.parquet') extend {
+  join_one: new_aircraft with tail_num
+  where: new_aircraft.tail_num is not null
+}
+```
+>>>markdown
+
+`join_one_where_exists:` picks the field to test from the join's keys, so there is nothing to keep in step with the join: a field of the join compared with `=` in the `on`, or, for a `with` join, the joined source's `primary_key`. If the `on` compares no field of the join with `=`, Malloy reports an error.
+
+A source that joins a filtered source keeps all of its own rows. The filter only decides which rows of the joined source match. Here every carrier is listed, including the ones with no flights on newer aircraft:
+>>>malloy
+source: carrier_facts is duckdb.table('../data/carriers.parquet') extend {
+  join_many: new_aircraft_flights on code = new_aircraft_flights.carrier
+}
+
+run: carrier_facts -> {
+  group_by: nickname
+  aggregate: new_aircraft_flight_count is new_aircraft_flights.count()
+  order_by: nickname
+  limit: 5
+}
+>>>markdown
+
+`join_one_where_exists:` is legal only in a source, not in a query's `extend:`. To keep only the rows with at least one match in a `join_many:`, write the `where:` yourself:
 >>>malloy
 source: users4 is duckdb.table('../data/users.parquet') extend {
   join_many: orders is duckdb.table('../data/order_items.parquet') on id = orders.user_id
